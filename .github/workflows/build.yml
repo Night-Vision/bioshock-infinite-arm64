@@ -1,0 +1,71 @@
+name: build (Apple Silicon, no game data)
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # macos-14 is the arm64 hosted runner; this port is Apple-Silicon-only.
+    runs-on: macos-14
+    timeout-minutes: 90
+    steps:
+      - name: Check out sources (no game data is fetched)
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        # CMakeLists.txt requires pkg-config, sdl2 and FFmpeg (REQUIRED);
+        # glslang + spirv-cross enable the Metal shader translator tests.
+        run: brew install cmake pkg-config sdl2 ffmpeg glslang spirv-cross
+
+      - name: Report tool versions and assert arm64
+        run: |
+          test "$(uname -m)" = arm64 || { echo "::error::arm64 runner required"; exit 1; }
+          cmake --version
+          clang --version
+          python3 --version
+          echo "CMake >= 3.24 is required by CMakeLists.txt"
+
+      - name: Configure
+        run: cmake -B build -DBS_ENABLE_LTO=OFF
+
+      - name: Build runner
+        run: cmake --build build --target x86_trap_runner -j$(sysctl -n hw.ncpu)
+
+      - name: Build CTest executables
+        run: cmake --build build -j$(sysctl -n hw.ncpu)
+
+      - name: Generate audit ground truth and audit thunk registrations (when analysis/ present)
+        run: |
+          if [[ -f analysis/import_stubs.txt ]]; then
+            mkdir -p build
+            python3 - <<'PY'
+          from pathlib import Path
+          rows = []
+          for line in Path("analysis/import_stubs.txt").read_text().splitlines():
+              address, name = line.split(maxsplit=1)
+              rows.append((int(address, 16), name.strip()))
+          Path("build/import_map.tsv").write_text(
+              "".join(f"0x{address:08x}\t{name}\n" for address, name in sorted(rows)))
+          print(f"import_map.tsv: {len(rows)} stub entries from analysis/import_stubs.txt")
+          PY
+            set -o pipefail
+            python3 tools/audit_thunk_map.py | tee "$RUNNER_TEMP/audit.txt"
+            grep -q "problems: 0" "$RUNNER_TEMP/audit.txt"
+          else
+            echo "::notice::Clean-room checkout (no analysis/import_stubs.txt): skipping thunk import-map audit."
+          fi
+
+      - name: Tests (exclude game-data-dependent cases when no Steam install is present)
+        run: |
+          GAME_TESTS='^(assets_bink|recomp_arena|stage_r4_boot|stage_r6_lifter|stage_r7_preinit|stage_r8_menu|stage_r9_gameplay|stage_r12_real_menu|stage_x86_lifter|phase7_ue3|phase9_engine|stage_lifter_insn_seeds|stage_r14_unified_boot|stage_thunk_address_map)$'
+          if ./scripts/find_gamedata.sh --check >/dev/null 2>&1; then
+            (cd build && ctest -j4 -E integration_smoke --output-on-failure)
+          else
+            echo "::notice::No licensed game install: running the game-data-free CTest subset."
+            (cd build && ctest -j4 -E "integration_smoke|$GAME_TESTS" --output-on-failure)
+          fi

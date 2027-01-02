@@ -1,0 +1,6 @@
+[fc#] obj=0x1508a270 cls="XPressStartScreen" name="PressStartScreen_InWorld" live=1 name_default=0 in_arena=1
+[fc#] obj=0x1508a3b0 cls="UXPressStartScreen" name="PressStartScreen_UX" live=1 name_default=0 in_arena=1
+[fc#] obj=0x04b31c40 cls="XPressStartScreen" name="Default__XPressStartScreen" live=0 name_default=1 in_arena=1
+[fc#] obj=0x0dabb9c0 cls="XScreenManager" name="XScreenManager" live=1 name_default=0 in_arena=1
+[fc#] obj=0x04c21660 cls="XScreenManager" name="Default__XScreenManager" live=0 name_default=1 in_arena=1
+[fc#] mgr=0x0dabb9c0 cur=0x00000000 cur_cls="" timer=0x00000000

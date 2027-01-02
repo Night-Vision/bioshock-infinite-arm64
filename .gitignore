@@ -1,0 +1,46 @@
+# Local build tree: runner, ThinLTO cache, release staging, run logs and captures.
+build/
+
+# Ghidra analysis project state, not source.
+ghidra/
+
+# Steamworks SDK: Valve binaries and SDK material must not be vendored.
+sdk/
+
+# Local SDD workspace, ledgers and review scratch.
+.superpowers/
+/plan.md
+
+# Python bytecode.
+__pycache__/
+*.py[cod]
+
+# macOS Finder and AppleDouble metadata.
+.DS_Store
+._*
+
+# Stray run logs and frame captures written outside build/.
+/*.log
+/*.ppm
+
+# Game data belongs to the Steam install, never this repository.
+*.xxx
+*.tfc
+*.upk
+*.bnk
+*.pck
+*.wem
+*.bik
+
+# Runtime Steam App ID file created by run_with_steam.sh / Steam.
+/steam_appid.txt
+
+# Valve / host dylibs must never be committed.
+*.dylib
+
+# Locally lifted C shards and binary analysis dumps (generated from user's Steam copy).
+src/recomp/x86_shards/*.c
+src/recomp/extra_shards/
+src/recomp/extra_shards2/
+src/recomp/shards/
+analysis/
