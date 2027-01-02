@@ -32,9 +32,20 @@ DEFAULT_BIN = pathlib.Path.home() / (
 TESTED_UUID = "EBA3D8B0-01FA-39A2-A342-080CE80CBB77"
 
 LC_SEGMENT = 0x1
+LC_SYMTAB = 0x2
+LC_DYSYMTAB = 0xB
 LC_UUID = 0x1B
 LC_FUNCTION_STARTS = 0x26
 MH_MAGIC = 0xFEEDFACE
+
+S_NON_LAZY_SYMBOL_POINTERS = 0x6
+S_LAZY_SYMBOL_POINTERS = 0x7
+S_SYMBOL_STUBS = 0x8
+INDIRECT_SYMBOL_LOCAL = 0x80000000
+INDIRECT_SYMBOL_ABS = 0x40000000
+N_TYPE = 0x0E
+N_UNDF = 0x0
+N_SECT = 0xE
 
 STUB_LO, STUB_HI = 0x013EC000, 0x01406000
 
@@ -48,7 +59,7 @@ def sha256_file(path: pathlib.Path) -> str:
 
 
 def parse_macho_functions(bin_path: pathlib.Path) -> dict:
-    """Extract UUID, __TEXT/__text bounds, and sorted LC_FUNCTION_STARTS VMAs."""
+    """Extract UUID, __TEXT/__text bounds, LC_FUNCTION_STARTS VMAs, and indirect stub tables."""
     data = bin_path.read_bytes()
     if len(data) < 28:
         raise ValueError(f"File too small to be a Mach-O binary: {bin_path}")
@@ -61,6 +72,9 @@ def parse_macho_functions(bin_path: pathlib.Path) -> dict:
     text_sec_hi = 0x013EC120
     fn_starts_off = 0
     fn_starts_sz = 0
+    symoff = nsyms = stroff = strsize = 0
+    indirectsymoff = nindirectsyms = 0
+    stub_sections: list[tuple[int, int, int, int]] = []  # (addr, size, stride, reserved1)
     macho_uuid = ""
 
     pos = 28
@@ -68,6 +82,10 @@ def parse_macho_functions(bin_path: pathlib.Path) -> dict:
         cmd, cmdsize = struct.unpack_from("<II", data, pos)
         if cmd == LC_UUID and cmdsize >= 24:
             macho_uuid = str(uuid.UUID(bytes=data[pos + 8 : pos + 24])).upper()
+        elif cmd == LC_SYMTAB and cmdsize >= 24:
+            symoff, nsyms, stroff, strsize = struct.unpack_from("<4I", data, pos + 8)
+        elif cmd == LC_DYSYMTAB and cmdsize >= 64:
+            indirectsymoff, nindirectsyms = struct.unpack_from("<2I", data, pos + 56)
         elif cmd == LC_SEGMENT and cmdsize >= 56:
             segname, vmaddr, vmsize, fileoff, filesize, _maxp, _initp, nsects, _sflags = (
                 struct.unpack_from("<16s8I", data, pos + 8)
@@ -75,14 +93,22 @@ def parse_macho_functions(bin_path: pathlib.Path) -> dict:
             seg_str = segname.split(b"\x00", 1)[0].decode("ascii", errors="ignore")
             if seg_str == "__TEXT":
                 text_vmaddr = vmaddr
-                sec_pos = pos + 56
-                for _s in range(nsects):
-                    s_name, _s_seg, s_addr, s_size = struct.unpack_from("<16s16s2I", data, sec_pos)
-                    s_str = s_name.split(b"\x00", 1)[0].decode("ascii", errors="ignore")
-                    if s_str == "__text":
-                        text_sec_lo = s_addr
-                        text_sec_hi = s_addr + s_size
-                    sec_pos += 68
+            sec_pos = pos + 56
+            for _s in range(nsects):
+                (
+                    s_name, _s_seg, s_addr, s_size, _s_off, _s_align,
+                    _s_reloff, _s_nreloc, s_flags, s_res1, s_res2,
+                ) = struct.unpack_from("<16s16s9I", data, sec_pos)
+                s_str = s_name.split(b"\x00", 1)[0].decode("ascii", errors="ignore")
+                if seg_str == "__TEXT" and s_str == "__text":
+                    text_sec_lo = s_addr
+                    text_sec_hi = s_addr + s_size
+                s_type = s_flags & 0xFF
+                if s_type == S_SYMBOL_STUBS and s_res2 > 0:
+                    stub_sections.append((s_addr, s_size, s_res2, s_res1))
+                elif s_type in (S_NON_LAZY_SYMBOL_POINTERS, S_LAZY_SYMBOL_POINTERS):
+                    stub_sections.append((s_addr, s_size, 4, s_res1))
+                sec_pos += 68
         elif cmd == LC_FUNCTION_STARTS and cmdsize >= 16:
             fn_starts_off, fn_starts_sz = struct.unpack_from("<II", data, pos + 8)
         pos += cmdsize
@@ -111,6 +137,36 @@ def parse_macho_functions(bin_path: pathlib.Path) -> dict:
         if text_sec_lo <= cur < text_sec_hi:
             starts.append(cur)
 
+    # Derive import and internal stub tables from LC_SYMTAB + LC_DYSYMTAB indirect symbols.
+    macho_import_stubs: dict[int, str] = {}
+    macho_internal_stubs: dict[int, int] = {}
+    if symoff and nsyms and stroff and indirectsymoff and nindirectsyms:
+        for s_addr, s_size, stride, res1 in stub_sections:
+            count = s_size // stride
+            for j in range(count):
+                idx_pos = res1 + j
+                if idx_pos >= nindirectsyms:
+                    break
+                sym_idx = struct.unpack_from("<I", data, indirectsymoff + idx_pos * 4)[0]
+                if sym_idx & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS):
+                    continue
+                if sym_idx >= nsyms:
+                    continue
+                n_strx, n_type, _n_sect, _n_desc, n_value = struct.unpack_from(
+                    "<IBBHI", data, symoff + sym_idx * 12
+                )
+                slot_vma = s_addr + j * stride
+                ntype = n_type & N_TYPE
+                if ntype == N_UNDF:
+                    name_start = stroff + n_strx
+                    name_end = data.find(b"\x00", name_start, stroff + strsize)
+                    if name_end > name_start:
+                        macho_import_stubs[slot_vma] = data[name_start:name_end].decode(
+                            "ascii", errors="replace"
+                        )
+                elif ntype == N_SECT and text_sec_lo <= n_value < text_sec_hi:
+                    macho_internal_stubs[slot_vma] = n_value
+
     starts = sorted(set(starts))
     return {
         "uuid": macho_uuid,
@@ -118,12 +174,37 @@ def parse_macho_functions(bin_path: pathlib.Path) -> dict:
         "text_lo": text_sec_lo,
         "text_hi": text_sec_hi,
         "starts": starts,
+        "import_stubs": macho_import_stubs,
+        "internal_stubs": macho_internal_stubs,
     }
 
 
-def load_stub_tables() -> tuple[set[int], dict[int, int], dict[int, list[int]]]:
+def load_or_generate_stub_tables(
+    macho_import_stubs: dict[int, str],
+    macho_internal_stubs: dict[int, int],
+    force: bool = False,
+) -> tuple[set[int], dict[int, int], dict[int, list[int]]]:
+    analysis_dir = ROOT_DIR / "analysis"
+    imp_file = analysis_dir / "import_stubs.txt"
+    int_file = analysis_dir / "internal_stubs.txt"
+
+    if (force or not imp_file.exists()) and macho_import_stubs:
+        analysis_dir.mkdir(parents=True, exist_ok=True)
+        imp_lines = [
+            f"0x{vma:08x} {name}\n"
+            for vma, name in sorted(macho_import_stubs.items(), key=lambda kv: (kv[1], kv[0]))
+        ]
+        imp_file.write_text("".join(imp_lines))
+
+    if (force or not int_file.exists()) and macho_internal_stubs:
+        analysis_dir.mkdir(parents=True, exist_ok=True)
+        int_lines = [
+            f"0x{svma:08x} 0x{rvma:08x}\n"
+            for svma, rvma in sorted(macho_internal_stubs.items())
+        ]
+        int_file.write_text("".join(int_lines))
+
     imp_stubs: set[int] = set()
-    imp_file = ROOT_DIR / "analysis" / "import_stubs.txt"
     if imp_file.exists():
         for line in imp_file.read_text().splitlines():
             p = line.split()
@@ -132,7 +213,6 @@ def load_stub_tables() -> tuple[set[int], dict[int, int], dict[int, list[int]]]:
 
     stub_to_real: dict[int, int] = {}
     real_to_stubs: dict[int, list[int]] = collections.defaultdict(list)
-    int_file = ROOT_DIR / "analysis" / "internal_stubs.txt"
     if int_file.exists():
         for line in int_file.read_text().splitlines():
             p = line.split()
@@ -238,7 +318,9 @@ def main() -> int:
             file=sys.stderr,
         )
 
-    imp_stubs, stub_to_real, real_to_stubs = load_stub_tables()
+    imp_stubs, stub_to_real, real_to_stubs = load_or_generate_stub_tables(
+        info["import_stubs"], info["internal_stubs"], force=args.force
+    )
     extra_defined = scan_existing_extra_symbols()
 
     # Build tight upper-bound span map from consecutive LC_FUNCTION_STARTS entries.
@@ -263,7 +345,9 @@ def main() -> int:
     n_shards = (len(funcs) + args.shard_size - 1) // args.shard_size
     print(
         f"[lift-cleanroom] binary={args.bin} uuid={macho_uuid or 'unknown'} "
-        f"functions={len(funcs)} shards={n_shards} (excluded_extra={len(extra_defined)})"
+        f"functions={len(funcs)} shards={n_shards} "
+        f"import_stubs={len(imp_stubs)} internal_stubs={len(stub_to_real)} "
+        f"(excluded_extra={len(extra_defined)})"
     )
     if args.dry_run:
         return 0
