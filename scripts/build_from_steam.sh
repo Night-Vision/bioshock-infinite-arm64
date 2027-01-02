@@ -63,13 +63,22 @@ done
 if (( ${#missing_tools[@]} > 0 )); then
   echo "ERROR: missing required tools: ${missing_tools[*]}" >&2
   echo "  Install Xcode CLT: xcode-select --install" >&2
-  echo "  Install Homebrew deps: brew install cmake pkg-config sdl2 ffmpeg simde" >&2
+  echo "  Install Homebrew deps: brew install cmake pkg-config sdl2 ffmpeg simde glslang spirv-cross" >&2
   exit 1
 fi
 
-if ! pkg-config --exists sdl2 libavformat libavcodec libavutil libswscale libswresample; then
-  echo "ERROR: missing SDL2 or FFmpeg pkg-config packages." >&2
-  echo "  Install via Homebrew: brew install cmake pkg-config sdl2 ffmpeg simde" >&2
+if ! pkg-config --exists sdl2 libavformat libavcodec libavutil libswscale libswresample simde spirv-cross-c; then
+  echo "ERROR: missing required pkg-config packages (SDL2, FFmpeg, simde, or spirv-cross)." >&2
+  echo "  Install via Homebrew: brew install cmake pkg-config sdl2 ffmpeg simde glslang spirv-cross" >&2
+  exit 1
+fi
+
+_brew_prefix="$(brew --prefix 2>/dev/null || echo /opt/homebrew)"
+if [[ ! -f "$_brew_prefix/include/glslang/Include/glslang_c_interface.h" && \
+      ! -f "/opt/homebrew/include/glslang/Include/glslang_c_interface.h" && \
+      ! -f "/usr/local/include/glslang/Include/glslang_c_interface.h" ]]; then
+  echo "ERROR: missing glslang headers (glslang/Include/glslang_c_interface.h)." >&2
+  echo "  Install via Homebrew: brew install cmake pkg-config sdl2 ffmpeg simde glslang spirv-cross" >&2
   exit 1
 fi
 
