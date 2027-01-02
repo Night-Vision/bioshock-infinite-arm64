@@ -1,5 +1,7 @@
 # BioShock Infinite ARM64 Port
-[[https://github.com/Night-Vision/bioshock-infinite-arm64/actions/workflows/build.yml/badge.svg]](https://github.com/Night-Vision/bioshock-infinite-arm64/actions/workflows/build.yml)
+
+[![Apple Silicon CI](https://github.com/Night-Vision/bioshock-infinite-arm64/actions/workflows/build.yml/badge.svg)](https://github.com/Night-Vision/bioshock-infinite-arm64/actions/workflows/build.yml)
+
 An unofficial Apple Silicon port of BioShock Infinite. It statically recompiles the original 32-bit x86 macOS Mach-O executable into C and runs it on ARM64 through a custom runtime, using SDL2, OpenGL 4.1, CoreAudio, and FFmpeg for windowing, rendering, audio, and video.
 
 ## Current status
