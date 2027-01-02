@@ -10,8 +10,8 @@ permissions:
 
 jobs:
   build:
-    # macos-14 is the arm64 hosted runner; this port is Apple-Silicon-only.
-    runs-on: macos-14
+    # macos-latest is GitHub's current Apple Silicon (arm64) hosted runner.
+    runs-on: macos-latest
     timeout-minutes: 90
     steps:
       - name: Check out sources (no game data is fetched)
