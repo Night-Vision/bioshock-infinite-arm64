@@ -22,9 +22,9 @@ Earlier and interior gameplay holds a `58.7 FPS` median (`glErr=0x0`, `0` page f
 
 To break past OpenGL's `~7.8 ms` present floor, `BS_BACKEND=metal` (default remains `gl`) routes rendering through `src/gfx/` (`port_gfx`) using `CAMetalLayer`, in-process `glslang` + `SPIRV-Cross` GLSL 4.10 → MSL 2.4 translation (macOS 12+ compatible), and persistent MSL + `MTLBinaryArchive` disk caching (spec: [docs/specs/metal-backend.md](docs/specs/metal-backend.md), roadmap: [docs/wayfinder/metal-backend-map.md](docs/wayfinder/metal-backend-map.md)).
 
-- **Verified live performance & stability (`4152674`)**: `68–116 FPS` (`6.1–12.0 ms` GPU time, `8.6–14.6 ms` frame interval) on Apple M5 in Burial at Sea (`DLCC`) interior/outdoor/corridor scenes, with `0` shader translation failures, `0` MSL compile failures, `0` skipped draws, and `0` GL errors.
-- **Parity fixes landed**: `precise::` math sanitizer eliminating HDR bloom blowouts (`6f1e8b0`), TBDR render-target feedback guards (`6f1e8b0`), GPU-timeline staged texture uploads fixing `MTLStorageModeShared` CPU/GPU races (`c224e65`), and GPU-ordered zero-initialization of newly allocated render targets eliminating non-deterministic VRAM bleed (`c224e65`, `4152674`).
-- **Remaining before Milestone 4 sign-off**: One isolated POV-dependent visual artifact (blocky mint-green overlay on specific projector/light silhouettes — `F9` dumps a single frame to `/tmp/bs_metal_frame_dump.log`, and `F10` with `MTL_CAPTURE_ENABLED=1` captures `/tmp/bs_metal_capture.gputrace`), followed by full Base Game + `DLCA`/`DLCB`/`DLCC` frame-pacing verification, CI dependency wiring, and optional macOS 13+ MetalFX upscaling.
+- **Verified live performance & stability**: `68–116 FPS` (`6.1–12.0 ms` GPU time, `8.6–14.6 ms` frame interval) on Apple M5 in Burial at Sea (`DLCC`) interior/outdoor/corridor scenes, with `0` shader translation failures, `0` MSL compile failures, `0` skipped draws, and `0` GL errors.
+- **Parity fixes landed**: `precise::` math sanitizer eliminating HDR bloom blowouts, TBDR render-target feedback guards, GPU-timeline staged texture uploads fixing `MTLStorageModeShared` CPU/GPU races, and GPU-ordered zero-initialization of newly allocated render targets eliminating non-deterministic VRAM bleed.
+- **Remaining before Milestone 4 sign-off**: One isolated POV-dependent visual artifact (blocky mint-green overlay on specific projector/light silhouettes — `F9` dumps a single frame to `/tmp/bs_metal_frame_dump.log`, and `F10` with `MTL_CAPTURE_ENABLED=1` captures `/tmp/bs_metal_capture.gputrace`), followed by full Base Game + `DLCA`/`DLCB`/`DLCC` frame-pacing verification and optional macOS 13+ MetalFX upscaling.
 
 Earlier OpenGL performance and visual passes are documented in [docs/specs/spec-2026-12-27-perf-60fps.md](docs/specs/spec-2026-12-27-perf-60fps.md), [docs/specs/spec-2026-12-29-x86-call-cpu-hotpath.md](docs/specs/spec-2026-12-29-x86-call-cpu-hotpath.md), [docs/wayfinder/spec-visual-bugs-ultra-fidelity.md](docs/wayfinder/spec-visual-bugs-ultra-fidelity.md), and [docs/wayfinder/steam-mod-release-map.md](docs/wayfinder/steam-mod-release-map.md).
 
@@ -41,10 +41,10 @@ Earlier OpenGL performance and visual passes are documented in [docs/specs/spec-
 
 - Apple Silicon Mac running macOS 12 or later
 - A legitimate Steam copy of BioShock Infinite for macOS
-- Xcode command-line tools, CMake 3.24 or later, `pkg-config`, SDL2, FFmpeg, `glslang`, and `spirv-cross` (Steamworks SDK and SIMDe are optional)
+- Xcode command-line tools, CMake 3.24 or later, `pkg-config`, SDL2, FFmpeg, `simde`, `glslang`, and `spirv-cross` (Steamworks SDK is optional)
 
 ```bash
-brew install cmake pkg-config sdl2 ffmpeg glslang spirv-cross
+brew install cmake pkg-config sdl2 ffmpeg simde glslang spirv-cross
 ```
 
 ## Quick Start (Clean-Room Local Build + Steam Play)
@@ -52,7 +52,7 @@ brew install cmake pkg-config sdl2 ffmpeg glslang spirv-cross
 Build and install the native ARM64 Steam mod in one command. `scripts/build_from_steam.sh` reads your Steam `BioShock3` binary read-only, lifts and compiles the runner locally, bundles `SDL2`/`FFmpeg`, installs `~/Applications/BioShockInfinite.app`, and applies the default Apple Silicon OpenGL `XEngine.ini` performance preset (saving a one-time `XEngine.ini.bak` backup; pass `--no-tune-config` to opt out):
 
 ```bash
-brew install cmake pkg-config sdl2 ffmpeg simde
+brew install cmake pkg-config sdl2 ffmpeg simde glslang spirv-cross
 ./scripts/build_from_steam.sh
 ```
 
@@ -101,15 +101,23 @@ Useful runtime flags (all diagnostics are off by default):
 
 ## Tests
 
+On a fresh clean-room checkout (before local lifting):
+
 ```bash
+cmake -B build -DBS_ENABLE_LTO=OFF
 cmake --build build -j"$(sysctl -n hw.ncpu)"
-python3 tools/audit_thunk_map.py
+ctest --test-dir build -j4 --output-on-failure
 python3 -m unittest -v tests/test_auto_relift.py tests/test_perf_config.py
 bash tests/installer_contract.sh
-ctest --test-dir build -j4 -E integration_smoke --output-on-failure
 ```
 
-`tools/audit_thunk_map.py` must report `problems: 0` and `1047/1047 (100.0%, 0 unwired)`. Tests that require the original `BioShock3` binary or a display skip cleanly when run offline. `integration_smoke` is excluded because its teardown can hang.
+After lifting your local Steam binary with `scripts/build_from_steam.sh`, shard-gated runtime tests are automatically enabled in CTest and the thunk-map audit can also be run:
+
+```bash
+python3 tools/audit_thunk_map.py
+```
+
+`tools/audit_thunk_map.py` must report `problems: 0` and `1047/1047 (100.0%, 0 unwired)`. Tests that require lifted shards or `capstone` are gated automatically by CMake when absent; in CI without a local Steam install, game-data-dependent cases are excluded.
 
 ## Install (manual)
 
